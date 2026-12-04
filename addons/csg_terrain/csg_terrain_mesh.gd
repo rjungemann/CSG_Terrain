@@ -104,10 +104,10 @@ func _commit_mesh(size: float, divs: int, mesh: ArrayMesh) -> void:
 		var b: Vector3 = vert_list[indices[index + 1]]
 		var c: Vector3 = vert_list[indices[index + 2]]
 		
-		# Creating normal from edges.
+		# Creating normal from edges. Godot front faces are clockwise, so edge2 x edge1 points out.
 		var edge1: Vector3 = b - a
 		var edge2: Vector3 = c - a
-		var normal: Vector3 = edge1.cross(edge2)
+		var normal: Vector3 = edge2.cross(edge1)
 		
 		# Adding normal to each vertex.
 		normals[indices[index]] += normal
@@ -289,94 +289,81 @@ func _update_quad_indices(idx: Vector2i, divs: int) -> void:
 
 # CSG meshes must be closed in Godot 4.4, this is the price for fast CSG.
 # Making a cube below the terrain.
+#
+# The walls and bottom get their own vertices with one flat normal per side. CSGMesh3D marks a
+# triangle as smooth when its vertex normals differ, and then averages normals of smooth faces
+# that share a position. Reusing the terrain edge vertices made every wall triangle "smooth", so
+# the box corners blended into the huge fan triangles and broke the shader's triplanar mapping.
 func _close_shape(size: float, divs: int, surface_array: Array):
-	# Add vertices of the bottom quad.
-	var center: Vector3 = Vector3(0.5 * size, 0, 0.5 * size)
-	
-	var new_vertices:PackedVector3Array  = []
-	new_vertices.resize(4)
-	new_vertices[0] = Vector3(0, -size, 0) - center
-	new_vertices[1] = Vector3(0, -size, size) - center
-	new_vertices[2] = Vector3(size, -size, 0 ) - center
-	new_vertices[3] = Vector3(size, -size, size) - center
-	
 	var vert_list: PackedVector3Array = surface_array[Mesh.ARRAY_VERTEX]
-	vert_list.append_array(new_vertices)
+	var normals: PackedVector3Array = surface_array[Mesh.ARRAY_NORMAL]
 	
-	# Add indices of the bottom quad.
-	var index: int = (divs + 1) * (divs + 1)
-	var new_indices: PackedInt32Array = []
-	new_indices.resize(18 + divs * 12)
+	# Vertices of the bottom quad.
+	var center: Vector3 = Vector3(0.5 * size, 0, 0.5 * size)
+	var bottom: PackedVector3Array = [
+		Vector3(0, -size, 0) - center,
+		Vector3(0, -size, size) - center,
+		Vector3(size, -size, 0) - center,
+		Vector3(size, -size, size) - center,
+	]
+	var bottom_uvs: PackedVector2Array = [Vector2(0, 0), Vector2(0, 1), Vector2(1, 0), Vector2(1, 1)]
 	
-	new_indices[0]= index
-	new_indices[1] = index + 1
-	new_indices[2] = index + 3
-	new_indices[3] = index
-	new_indices[4] = index + 3
-	new_indices[5] = index + 2
+	# Bottom quad.
+	_add_shell_triangle(vert_list, normals, Vector3.DOWN,
+		[bottom[0], bottom[1], bottom[3]], [bottom_uvs[0], bottom_uvs[1], bottom_uvs[3]])
+	_add_shell_triangle(vert_list, normals, Vector3.DOWN,
+		[bottom[0], bottom[3], bottom[2]], [bottom_uvs[0], bottom_uvs[3], bottom_uvs[2]])
 	
 	# Fill last triangle for each side.
 	# Left
-	new_indices[6] = index + 1
-	new_indices[7] = index
-	new_indices[8] = divs
+	var top: int = divs
+	_add_shell_triangle(vert_list, normals, Vector3.LEFT,
+		[bottom[1], bottom[0], vert_list[top]], [bottom_uvs[1], bottom_uvs[0], uvs[top]])
 	# Right
-	new_indices[9] = index + 2
-	new_indices[10] = index + 3
-	new_indices[11] = divs * (divs + 1)
+	top = divs * (divs + 1)
+	_add_shell_triangle(vert_list, normals, Vector3.RIGHT,
+		[bottom[2], bottom[3], vert_list[top]], [bottom_uvs[2], bottom_uvs[3], uvs[top]])
 	# Up
-	new_indices[12] = index
-	new_indices[13] = index + 2
-	new_indices[14] = 0
+	top = 0
+	_add_shell_triangle(vert_list, normals, Vector3.FORWARD,
+		[bottom[0], bottom[2], vert_list[top]], [bottom_uvs[0], bottom_uvs[2], uvs[top]])
 	# Down
-	new_indices[15] = index + 3
-	new_indices[16] = index + 1
-	new_indices[17] = (divs) * (divs + 1) + divs
+	top = divs * (divs + 1) + divs
+	_add_shell_triangle(vert_list, normals, Vector3.BACK,
+		[bottom[3], bottom[1], vert_list[top]], [bottom_uvs[3], bottom_uvs[1], uvs[top]])
 	
-	# Connect indices from terrain plane with bottom quad.
-	var indices_idx: int = 18
+	# Connect terrain edges with bottom quad.
 	for i in range(divs):
 		var left: int = i
-		new_indices[indices_idx] = left
-		new_indices[indices_idx + 1] = left + 1
-		new_indices[indices_idx + 2] = index
+		_add_shell_triangle(vert_list, normals, Vector3.LEFT,
+			[vert_list[left], vert_list[left + 1], bottom[0]],
+			[uvs[left], uvs[left + 1], bottom_uvs[0]])
 		
 		var right: int = i + divs * (divs + 1)
-		new_indices[indices_idx + 3] = right + 1
-		new_indices[indices_idx + 4] = right
-		new_indices[indices_idx + 5] = index + 3
+		_add_shell_triangle(vert_list, normals, Vector3.RIGHT,
+			[vert_list[right + 1], vert_list[right], bottom[3]],
+			[uvs[right + 1], uvs[right], bottom_uvs[3]])
 		
 		var up: int = divs * i + i
-		new_indices[indices_idx + 6] = up + divs + 1
-		new_indices[indices_idx + 7] = up
-		new_indices[indices_idx + 8] = index + 2
+		_add_shell_triangle(vert_list, normals, Vector3.FORWARD,
+			[vert_list[up + divs + 1], vert_list[up], bottom[2]],
+			[uvs[up + divs + 1], uvs[up], bottom_uvs[2]])
 		
 		var down: int = divs + (divs + 1) * i
-		new_indices[indices_idx + 9] = down
-		new_indices[indices_idx + 10] = down + divs + 1
-		new_indices[indices_idx + 11] = index + 1
-		
-		indices_idx += 12
-	
-	indices.append_array(new_indices)
-	
-	# Add uvs.
-	var new_uvs: PackedVector2Array = []
-	new_uvs.resize(4)
-	new_uvs[0] = Vector2(0,0)
-	new_uvs[1] = Vector2(0,1)
-	new_uvs[2] = Vector2(1,0)
-	new_uvs[3] = Vector2(1,1)
-	
-	uvs.append_array(new_uvs)
-	
-	# Add Normals.
-	var new_normals: PackedVector3Array = []
-	new_normals.resize(4)
-	new_normals[0] = Vector3.UP
-	new_normals[1] = Vector3.UP
-	new_normals[2] = Vector3.UP
-	new_normals[3] = Vector3.UP
-	
-	var normals: PackedVector3Array = surface_array[Mesh.ARRAY_NORMAL]
-	normals.append_array(new_normals)
+		_add_shell_triangle(vert_list, normals, Vector3.BACK,
+			[vert_list[down], vert_list[down + divs + 1], bottom[1]],
+			[uvs[down], uvs[down + divs + 1], bottom_uvs[1]])
+
+
+## Append a triangle of the closing cube with unshared vertices and one flat normal.
+func _add_shell_triangle(
+		vert_list: PackedVector3Array,
+		normals: PackedVector3Array,
+		normal: Vector3,
+		positions: PackedVector3Array,
+		tri_uvs: PackedVector2Array) -> void:
+	for i in range(3):
+		indices.append(vert_list.size())
+		vert_list.append(positions[i])
+		normals.append(normal)
+		uvs.append(tri_uvs[i])
