@@ -17,37 +17,39 @@ func create_mesh(csg_mesh: CSGMesh3D, size: float, divs: int) -> MeshInstance3D:
 	
 	# Creating each surface of the mesh.
 	for count in range(surfaces_count):
-		var surface: Array = old_array_mesh.surface_get_arrays(count)
-		var vertices: PackedVector3Array = surface[Mesh.ARRAY_VERTEX]
-		var uvs: PackedVector2Array = surface[Mesh.ARRAY_TEX_UV]
-		
+		var old_surface: Array = old_array_mesh.surface_get_arrays(count)
+		var old_vertices: PackedVector3Array = old_surface[Mesh.ARRAY_VERTEX]
+		var old_uvs: PackedVector2Array = old_surface[Mesh.ARRAY_TEX_UV]
+
 		# The vertex output of CSG Mesh is deindexed, made with triangles.
-		# Removing triangles that contains the bottom quad, from the end to beginning.
-		for i in range(vertices.size() - 1, -1, -3):
-			var remove: bool = false
+		# Keeping only triangles that don't touch the bottom quad, plus UV2 for Lightmaps.
+		# Normals and tangents are left out because SurfaceTool regenerates them.
+		var vertices: PackedVector3Array = []
+		var uvs: PackedVector2Array = []
+		var uv2: PackedVector2Array = []
+		for i in range(0, old_vertices.size(), 3):
+			var keep: bool = true
 			for j in range(3):
 				# The bottom quad is the only where y has the value -size.
-				if vertices[i - j].y == -size:
-					remove = true
-			
-			# Removing triangle from vertex and uvs.
-			if remove == true:
-				vertices.remove_at(i)
-				vertices.remove_at(i - 1)
-				vertices.remove_at(i - 2)
-				
-				uvs.remove_at(i)
-				uvs.remove_at(i - 1)
-				uvs.remove_at(i - 2)
-		
-		# Making UV2 for Lightmaps
-		var uv2: PackedVector2Array = []
-		uv2.resize(uvs.size())
-		
-		for i in uv2.size():
-			uv2[i] = Vector2(0.5, 0.5) + Vector2(vertices[i].x, vertices[i].z) / size
+				if is_equal_approx(old_vertices[i + j].y, -size):
+					keep = false
+
+			if keep == true:
+				for j in range(3):
+					var vertex: Vector3 = old_vertices[i + j]
+					vertices.append(vertex)
+					uvs.append(old_uvs[i + j])
+					uv2.append(Vector2(0.5, 0.5) + Vector2(vertex.x, vertex.z) / size)
+
+		if vertices.is_empty():
+			continue
+
+		var surface: Array = []
+		surface.resize(Mesh.ARRAY_MAX)
+		surface[Mesh.ARRAY_VERTEX] = vertices
+		surface[Mesh.ARRAY_TEX_UV] = uvs
 		surface[Mesh.ARRAY_TEX_UV2] = uv2
-	
+
 		# Optimizing surface.
 		var st = SurfaceTool.new()
 		st.create_from_arrays(surface)
@@ -56,12 +58,12 @@ func create_mesh(csg_mesh: CSGMesh3D, size: float, divs: int) -> MeshInstance3D:
 		st.generate_normals()
 		st.generate_tangents()
 		st.commit(new_array_mesh)
-		
+
 		# Set material.
 		var old_material: Material = old_array_mesh.surface_get_material(count)
 		if is_instance_valid(old_material):
 			var new_material = old_material.duplicate(true)
-			new_array_mesh.surface_set_material(count, new_material)
+			new_array_mesh.surface_set_material(new_array_mesh.get_surface_count() - 1, new_material)
 	
 	# Creating the new MeshInstance3D.
 	var terrain_mesh: MeshInstance3D = MeshInstance3D.new()
@@ -88,12 +90,18 @@ func export_terrain(_csg_mesh: CSGMesh3D, _size: float, _divs: int) -> void:
 	size = _size
 	divs = _divs
 	
+	# Only one dialog at a time.
+	if is_instance_valid(fileDialog):
+		fileDialog.queue_free()
+
 	var path = "res://" + csg_mesh.name + ".glb"
 	var editorViewport = Engine.get_singleton(&"EditorInterface").get_editor_viewport_3d()
 	fileDialog = FileDialog.new()
 	editorViewport.add_child(fileDialog, true)
-	
+
 	fileDialog.file_selected.connect(_export_gltf)
+	# Also emitted when the dialog is closed, so it doesn't linger.
+	fileDialog.canceled.connect(fileDialog.queue_free)
 	fileDialog.current_path = path
 	fileDialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
 	fileDialog.access = FileDialog.ACCESS_FILESYSTEM
@@ -103,17 +111,16 @@ func export_terrain(_csg_mesh: CSGMesh3D, _size: float, _divs: int) -> void:
 
 ## Export the mesh to GLTF file.
 func _export_gltf(path: String):
-	# Creating the new mesh.
+	# Creating the new mesh. It doesn't need to be in the tree to be exported.
 	var mesh = create_mesh(csg_mesh, size, divs)
-	csg_mesh.get_parent().add_child(mesh, true)
-	
+
 	# Saving GLTF file.
 	var gltf_document_save := GLTFDocument.new()
 	var gltf_state_save := GLTFState.new()
 	gltf_document_save.append_from_scene(mesh, gltf_state_save)
 	gltf_document_save.write_to_filesystem(gltf_state_save, path)
-	
+
 	# Cleaning.
 	fileDialog.queue_free()
-	mesh.queue_free()
+	mesh.free()
 	Engine.get_singleton(&"EditorInterface").get_resource_filesystem().scan_sources()

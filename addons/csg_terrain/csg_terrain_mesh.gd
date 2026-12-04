@@ -2,6 +2,9 @@
 ## This is what makes the terrain bend with the curves.
 class_name CSGTerrainMesh
 
+## UV of the walls and bottom of the closing cube. The shader skips the path mask there.
+const SHELL_UV: Vector2 = Vector2(-1, -1)
+
 # Vertex grid in [x][z] plane.
 var vertex_grid: Array = []
 
@@ -16,10 +19,7 @@ func update_mesh(mesh: ArrayMesh, path_list: Array[CSGTerrainPath], divs: int, s
 	
 	# Make the mesh follow each path, in tree order. 90% of the time is spent here.
 	for path in path_list:
-		if path.curve.bake_interval != (size / divs):
-			path.curve.bake_interval = (size / divs)
-		
-		if path.width > 0:
+		if path.width > 0 and is_instance_valid(path.curve):
 			_follow_curve(path, divs, size)
 	
 	# Organize all the mesh at once. Again, seems expensive but is not an issue.
@@ -130,40 +130,54 @@ func _commit_mesh(size: float, divs: int, mesh: ArrayMesh) -> void:
 
 ## Bend the terrain height to follow the curve.
 func _follow_curve(path: CSGTerrainPath, divs: int, size: float) -> void:
-	var width: int = path.width
+	var width: float = path.width
 	var smoothness: float = path.smoothness
-	
-	var pos: Vector3 = path.position
+	var step: float = size / divs
 	var center: Vector3 = Vector3(0.5 * size, 0, 0.5 * size)
-	var curve: Curve3D = path.curve
-	var baked3D: PackedVector3Array = curve.get_baked_points()
+	
+	# Curve points in terrain space, about one division apart.
+	var baked3D: PackedVector3Array = _sample_curve(path, step)
 	
 	if baked3D.size() < 2: return
 	
-	# Project the curve baked points in the [x][z] plane.
+	# Project the curve points in the [x][z] plane.
 	var baked2D: PackedVector2Array = []
 	baked2D.resize(baked3D.size())
 	for i in range(baked3D.size()):
 		var point: Vector3 = baked3D[i]
 		baked2D[i] = Vector2(point.x, point.z)
 	
+	# Native closest point queries on the projected curve. A huge bake interval adds no points between ours.
+	var curve2D: Curve2D = Curve2D.new()
+	curve2D.bake_interval = size
+	for point in baked2D:
+		curve2D.add_point(point)
+	
+	# Distance along the projected curve at each point, to find the segment of a closest point.
+	var lengths: PackedFloat32Array = []
+	lengths.resize(baked2D.size())
+	lengths[0] = 0
+	for i in range(1, baked2D.size()):
+		lengths[i] = lengths[i - 1] + baked2D[i - 1].distance_to(baked2D[i])
+	
 	# Dictionary with all vertices at "width" distance from the curve.
+	var reach: int = ceili(width)
 	var curve_vertices = {}
 	for point in baked3D:
-		var local_point: Vector3 = point + pos + center
+		var local_point: Vector3 = point + center
 		
 		# Point in the vertex_grid.
 		var grid_point: Vector3 = local_point * divs / size
-		var grid_index: Vector2i = Vector2i(int(grid_point.x), int(grid_point.z))
+		var grid_index: Vector2i = Vector2i(floori(grid_point.x), floori(grid_point.z))
 		
 		# Explore the region around the point. Cut out points outside the grid.
-		var range_min_x: int = -width + 1 + grid_index.x
+		var range_min_x: int = -reach + 1 + grid_index.x
 		range_min_x = clampi(range_min_x, 0, divs + 1)
-		var range_max_x: int = width + 2 + grid_index.x
+		var range_max_x: int = reach + 2 + grid_index.x
 		range_max_x = clampi(range_max_x, 0, divs + 1)
-		var range_min_y: int = -width + 1 + grid_index.y
+		var range_min_y: int = -reach + 1 + grid_index.y
 		range_min_y = clampi(range_min_y, 0, divs + 1)
-		var range_max_y: int = width + 2 + grid_index.y
+		var range_max_y: int = reach + 2 + grid_index.y
 		range_max_y = clampi(range_max_y, 0, divs + 1)
 		
 		for i in range(range_min_x, range_max_x):
@@ -175,20 +189,13 @@ func _follow_curve(path: CSGTerrainPath, divs: int, size: float) -> void:
 		var vertex: Vector3 = vertex_grid[grid_idx.x][grid_idx.y]
 		var old_vertex: Vector3 = vertex
 		
-		# Vertex in path space.
-		var path_vertex: Vector3 = vertex - pos
-		
 		# Get the closest point on the 3D curve without considering the height.
-		var closest: Vector3 = _get_closest_point_in_xz_plane(baked2D, baked3D, path_vertex)
-		
-		# Back to local space.
-		closest += pos
+		var closest: Vector3 = _get_closest_point_in_xz_plane(curve2D, lengths, baked3D, vertex)
 		
 		# Distance relative to path width.
 		vertex.y = closest.y
 		var dist = vertex.distance_to(closest)
-		if width == 0: width = 1
-		var dist_relative: float = (dist * divs) / (width * size)
+		var dist_relative: float = dist / (width * step)
 		
 		# Quadratic smooth.
 		var lerp_weight: float = dist_relative * dist_relative * smoothness
@@ -203,49 +210,44 @@ func _follow_curve(path: CSGTerrainPath, divs: int, size: float) -> void:
 		_update_quad_indices(grid_idx, divs)
 
 
+## Sample the curve about every "step" units, in the terrain's local space.
+## Using the path transform makes moved, rotated and scaled paths match their gizmo.
+## Sampling here keeps the user's bake interval on the curve untouched.
+func _sample_curve(path: CSGTerrainPath, step: float) -> PackedVector3Array:
+	var points: PackedVector3Array = []
+	var curve: Curve3D = path.curve
+	var length: float = curve.get_baked_length()
+	if length <= 0: return points
+	
+	var scale: Vector3 = path.transform.basis.get_scale()
+	var max_scale: float = maxf(scale.x, maxf(scale.y, scale.z))
+	var count: int = maxi(2, ceili(length * max_scale / step) + 1)
+	points.resize(count)
+	for i in range(count):
+		var offset: float = length * i / (count - 1)
+		points[i] = path.transform * curve.sample_baked(offset, true)
+	
+	return points
+
+
 ## Get the closest point on the 2D curve and project on the 3D curve.
-## Expensive, takes 50% of all time!
+## Projecting is a lerp along the segment, since the 2D curve is the 3D one seen from above.
 func _get_closest_point_in_xz_plane(
-		baked_2D: PackedVector2Array,
+		curve_2D: Curve2D,
+		lengths: PackedFloat32Array,
 		baked_3D: PackedVector3Array,
 		vertex3D: Vector3) -> Vector3:
 	
-	var vertex2D = Vector2(vertex3D.x, vertex3D.z)
+	var offset: float = curve_2D.get_closest_offset(Vector2(vertex3D.x, vertex3D.z))
 	
-	# Get the closest baked point in xz plane.
-	var idx: int = 0
-	var dist: float = INF
-	var old_dist: float = INF
-	for i in range(1, baked_2D.size() - 1):
-		dist = vertex2D.distance_squared_to(baked_2D[i])
-		if dist < old_dist:
-			old_dist = dist
-			idx = i
+	# Segment containing the offset, and how far along it.
+	var idx: int = clampi(lengths.bsearch(offset) - 1, 0, lengths.size() - 2)
+	var segment_length: float = lengths[idx + 1] - lengths[idx]
+	var weight: float = 0
+	if segment_length > 0:
+		weight = clampf((offset - lengths[idx]) / segment_length, 0, 1)
 	
-	# Check next segment.
-	var next_seg: Vector2 = Geometry2D.get_closest_point_to_segment(
-		vertex2D, baked_2D[idx], baked_2D[idx + 1]) 
-	var next_dist: float = vertex2D.distance_squared_to(next_seg)
-	
-	# Check previews segment.
-	var prev_seg: Vector2 = Geometry2D.get_closest_point_to_segment(
-		vertex2D, baked_2D[idx], baked_2D[idx - 1])
-	var prev_dist: float = vertex2D.distance_squared_to(prev_seg)
-	
-	 # Project the closest 2D segment on the 3D curve.
-	var closest_point: Vector3 = Vector3.ZERO
-	if next_dist < prev_dist:
-		closest_point = Geometry3D.get_closest_points_between_segments(
-		baked_3D[idx], baked_3D[idx + 1],
-		# Vertical axis that cross the curve.
-		Vector3(next_seg.x, -65536, next_seg.y), Vector3(next_seg.x, 65536, next_seg.y))[0]
-	else:
-		closest_point = Geometry3D.get_closest_points_between_segments(
-		baked_3D[idx], baked_3D[idx - 1],
-		# Vertical axis that cross the curve.
-		Vector3(prev_seg.x, -65536, prev_seg.y), Vector3(prev_seg.x, 65536, prev_seg.y))[0]
-	
-	return closest_point
+	return baked_3D[idx].lerp(baked_3D[idx + 1], weight)
 
 
 ## There are two ways to triangularize a quad. To better follow the path, convex in y will be used.
@@ -306,53 +308,42 @@ func _close_shape(size: float, divs: int, surface_array: Array):
 		Vector3(size, -size, 0) - center,
 		Vector3(size, -size, size) - center,
 	]
-	var bottom_uvs: PackedVector2Array = [Vector2(0, 0), Vector2(0, 1), Vector2(1, 0), Vector2(1, 1)]
 	
 	# Bottom quad.
-	_add_shell_triangle(vert_list, normals, Vector3.DOWN,
-		[bottom[0], bottom[1], bottom[3]], [bottom_uvs[0], bottom_uvs[1], bottom_uvs[3]])
-	_add_shell_triangle(vert_list, normals, Vector3.DOWN,
-		[bottom[0], bottom[3], bottom[2]], [bottom_uvs[0], bottom_uvs[3], bottom_uvs[2]])
+	_add_shell_triangle(vert_list, normals, Vector3.DOWN, [bottom[0], bottom[1], bottom[3]])
+	_add_shell_triangle(vert_list, normals, Vector3.DOWN, [bottom[0], bottom[3], bottom[2]])
 	
 	# Fill last triangle for each side.
 	# Left
-	var top: int = divs
 	_add_shell_triangle(vert_list, normals, Vector3.LEFT,
-		[bottom[1], bottom[0], vert_list[top]], [bottom_uvs[1], bottom_uvs[0], uvs[top]])
+		[bottom[1], bottom[0], vert_list[divs]])
 	# Right
-	top = divs * (divs + 1)
 	_add_shell_triangle(vert_list, normals, Vector3.RIGHT,
-		[bottom[2], bottom[3], vert_list[top]], [bottom_uvs[2], bottom_uvs[3], uvs[top]])
+		[bottom[2], bottom[3], vert_list[divs * (divs + 1)]])
 	# Up
-	top = 0
 	_add_shell_triangle(vert_list, normals, Vector3.FORWARD,
-		[bottom[0], bottom[2], vert_list[top]], [bottom_uvs[0], bottom_uvs[2], uvs[top]])
+		[bottom[0], bottom[2], vert_list[0]])
 	# Down
-	top = divs * (divs + 1) + divs
 	_add_shell_triangle(vert_list, normals, Vector3.BACK,
-		[bottom[3], bottom[1], vert_list[top]], [bottom_uvs[3], bottom_uvs[1], uvs[top]])
+		[bottom[3], bottom[1], vert_list[divs * (divs + 1) + divs]])
 	
 	# Connect terrain edges with bottom quad.
 	for i in range(divs):
 		var left: int = i
 		_add_shell_triangle(vert_list, normals, Vector3.LEFT,
-			[vert_list[left], vert_list[left + 1], bottom[0]],
-			[uvs[left], uvs[left + 1], bottom_uvs[0]])
+			[vert_list[left], vert_list[left + 1], bottom[0]])
 		
 		var right: int = i + divs * (divs + 1)
 		_add_shell_triangle(vert_list, normals, Vector3.RIGHT,
-			[vert_list[right + 1], vert_list[right], bottom[3]],
-			[uvs[right + 1], uvs[right], bottom_uvs[3]])
+			[vert_list[right + 1], vert_list[right], bottom[3]])
 		
 		var up: int = divs * i + i
 		_add_shell_triangle(vert_list, normals, Vector3.FORWARD,
-			[vert_list[up + divs + 1], vert_list[up], bottom[2]],
-			[uvs[up + divs + 1], uvs[up], bottom_uvs[2]])
+			[vert_list[up + divs + 1], vert_list[up], bottom[2]])
 		
 		var down: int = divs + (divs + 1) * i
 		_add_shell_triangle(vert_list, normals, Vector3.BACK,
-			[vert_list[down], vert_list[down + divs + 1], bottom[1]],
-			[uvs[down], uvs[down + divs + 1], bottom_uvs[1]])
+			[vert_list[down], vert_list[down + divs + 1], bottom[1]])
 
 
 ## Append a triangle of the closing cube with unshared vertices and one flat normal.
@@ -360,10 +351,9 @@ func _add_shell_triangle(
 		vert_list: PackedVector3Array,
 		normals: PackedVector3Array,
 		normal: Vector3,
-		positions: PackedVector3Array,
-		tri_uvs: PackedVector2Array) -> void:
+		positions: PackedVector3Array) -> void:
 	for i in range(3):
 		indices.append(vert_list.size())
 		vert_list.append(positions[i])
 		normals.append(normal)
-		uvs.append(tri_uvs[i])
+		uvs.append(SHELL_UV)

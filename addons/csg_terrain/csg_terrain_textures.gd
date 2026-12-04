@@ -6,45 +6,45 @@ var mask: Image = Image.new()
 
 # Main texture manager. This is what external classes should call.
 func apply_textures(material: Material, path_list: Array[CSGTerrainPath], mask_size: int, size: float) -> void:
-	if (path_list.size() <= 0) or (material is not ShaderMaterial): 
+	if material is not ShaderMaterial:
 		return
-	
-	# Don't set a mask if paths have no paint
-	var have_paint : bool = false;
+
+	# Don't set a mask if paths have no paint. This also clears it after the last path is removed.
+	var painted_paths: Array[CSGTerrainPath] = []
 	for path in path_list:
-		if path.paint_width > 0:
-			have_paint = true;
-	
-	if have_paint == false:
+		if path.paint_width > 0 and is_instance_valid(path.curve):
+			painted_paths.append(path)
+
+	if painted_paths.is_empty():
 		material.set_shader_parameter("path_mask", null)
 		return
-	
+
 	# Making the mask
 	mask = Image.create_empty(mask_size, mask_size, false, Image.FORMAT_R8)
 	var data: PackedByteArray = mask.get_data()
-	
-	for path in path_list:
-		if path.paint_width > 0:
-			_apply_path_mask(data, path, mask_size, size, material)
+
+	for path in painted_paths:
+		_apply_path_mask(data, path, mask_size, size, material)
 	
 	mask.set_data(mask_size, mask_size, false, Image.FORMAT_R8, data)
 	material.set_shader_parameter("path_mask", ImageTexture.create_from_image(mask))
 
 
 func _apply_path_mask(data: PackedByteArray, path: CSGTerrainPath, mask_size: int, size: float,  material: Material) -> void:
-	var texture_width: int = path.paint_width
+	var texture_width: float = path.paint_width
+	var reach: int = ceili(texture_width)
 	var texture_smoothness: float = path.paint_smoothness
-	var pos: Vector3 = path.position
+	var path_transform: Transform3D = path.transform
 	var center: Vector3 = Vector3(0.5 * size, 0, 0.5 * size)
-	
+
 	# Recriate the 3D curve in xz plane.
 	var curve: Curve3D = path.curve
 	var curve2D: Curve2D = Curve2D.new()
 	curve2D.bake_interval = 2 * texture_width
 	for idx in path.curve.point_count:
 		var point3D = path.curve.get_point_position(idx)
-		# From path space to local space.
-		var localPoint: Vector3 = point3D + pos + center
+		# From path space to local space, including the path's rotation and scale.
+		var localPoint: Vector3 = path_transform * point3D + center
 		# From local space to UV space.
 		localPoint = localPoint / size
 		# From UV space to pixel space.
@@ -53,12 +53,12 @@ func _apply_path_mask(data: PackedByteArray, path: CSGTerrainPath, mask_size: in
 		var point2D: Vector2 = Vector2(localPoint.x, localPoint.z)
 		curve2D.add_point(point2D)
 		
-		# Curve "point in" and "point out" in path space.
-		var pointIn: Vector3 = curve.get_point_in(idx)
+		# Curve "point in" and "point out" are offsets, so only rotation and scale apply.
+		var pointIn: Vector3 = path_transform.basis * curve.get_point_in(idx)
 		pointIn = pointIn * mask_size / size
 		curve2D.set_point_in(idx, Vector2(pointIn.x, pointIn.z))
-		
-		var pointOut: Vector3 = curve.get_point_out(idx)
+
+		var pointOut: Vector3 = path_transform.basis * curve.get_point_out(idx)
 		pointOut = pointOut * mask_size / size
 		curve2D.set_point_out(idx, Vector2(pointOut.x, pointOut.z))
 	
@@ -76,13 +76,13 @@ func _apply_path_mask(data: PackedByteArray, path: CSGTerrainPath, mask_size: in
 		var pixel: Vector2i = Vector2i(textel)
 		
 		# Verify the correct range before the nested "for".
-		var range_min_x: int = -texture_width + pixel.x
+		var range_min_x: int = -reach + pixel.x
 		range_min_x = clampi(range_min_x, 0, mask_size)
-		var range_max_x: int = texture_width + 1 + pixel.x
+		var range_max_x: int = reach + 1 + pixel.x
 		range_max_x = clampi(range_max_x, 0, mask_size)
-		var range_min_y: int = -texture_width + pixel.y
+		var range_min_y: int = -reach + pixel.y
 		range_min_y = clampi(range_min_y, 0, mask_size)
-		var range_max_y: int = texture_width + 1 + pixel.y
+		var range_max_y: int = reach + 1 + pixel.y
 		range_max_y = clampi(range_max_y, 0, mask_size)
 		
 		for i in range(range_min_x, range_max_x):

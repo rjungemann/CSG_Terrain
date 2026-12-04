@@ -99,8 +99,7 @@ func make_path_list() -> void:
 			
 			if not is_instance_of(child, CSGTerrainPath):
 				child.set_script(CSGTerrainPath)
-				child.curve.bake_interval = size / divs
-			
+
 			if not child.curve_changed.is_connected(_update_terrain):
 				child.curve_changed.connect(_update_terrain)
 			
@@ -113,8 +112,10 @@ func _child_exit(child) -> void:
 		if not Engine.get_singleton(&"EditorInterface").get_edited_scene_root() == get_tree().edited_scene_root:
 			return
 		
+		# remove_at(-1) would remove the last path instead.
 		var index: int = path_list.find(child)
-		path_list.remove_at(index)
+		if index >= 0:
+			path_list.remove_at(index)
 		
 		if child.curve_changed.is_connected(_update_terrain):
 			child.curve_changed.disconnect(_update_terrain)
@@ -128,30 +129,26 @@ func _child_order_changed() -> void:
 	terrain_need_update.emit()
 
 
+# Widths are floats, so they're rescaled without rounding. Rounding made them shrink on every edit.
 func _size_changed(old_size: float) -> void:
 	for path in path_list:
-		var new_width = path.width * old_size / size
-		path.width = int(new_width)
-		
-		var new_texture_width = path.paint_width * old_size / size
-		path.paint_width = int(new_texture_width)
-	
+		path.width = path.width * old_size / size
+		path.paint_width = path.paint_width * old_size / size
+
 	terrain_need_update.emit()
 
 
 func _divs_changed(old_divs: int) -> void:
 	for path in path_list:
-		var new_width: float = path.width * float(divs) / old_divs
-		path.width = int(new_width)
-	
+		path.width = path.width * float(divs) / old_divs
+
 	terrain_need_update.emit()
 
 
-func _resolution_changed(old_resolution) -> void:
+func _resolution_changed(old_resolution: int) -> void:
 	for path in path_list:
-		var new_texture_width = path.paint_width * path_mask_resolution / old_resolution
-		path.paint_width = int(new_texture_width)
-	
+		path.paint_width = path.paint_width * float(path_mask_resolution) / old_resolution
+
 	terrain_need_update.emit()
 
 
@@ -164,24 +161,40 @@ func _update_terrain():
 	
 	# Wait until next frame to recieve more update requests.
 	await get_tree().process_frame
-	
+	is_updating = false
+
+	# The terrain may have left the tree while waiting.
+	if not is_inside_tree():
+		return
+
 	# CSG Terrain update methods.
 	terrain_mesh.update_mesh(mesh, path_list, divs, size)
 	textures.apply_textures(material, path_list, path_mask_resolution, size)
-	
-	is_updating = false
 
 
 ## Create an optimized MeshInstance3D without the bottom cube[br][br].
 ## Good topology is not guaranteed. You may need to edit it manually in 3D software.
 func _bake_terrain() -> void:
 	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
 	var new_mesh: MeshInstance3D = bake_export.create_mesh(self, size, divs)
-	add_sibling(new_mesh, true)
-	new_mesh.owner = owner
+	var scene_root: Node = get_tree().edited_scene_root
+
+	# A scene root has no sibling inside the scene, so the mesh goes under the terrain instead.
+	if self == scene_root:
+		add_child(new_mesh, true)
+		new_mesh.transform = Transform3D.IDENTITY
+	else:
+		add_sibling(new_mesh, true)
+	new_mesh.owner = scene_root
 
 
 ## Export terrain dialog box
 func _export_terrain():
 	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+
 	bake_export.export_terrain(self, size, divs)

@@ -3,12 +3,5 @@
 @tool
 extends EditorPlugin
 
-var icon: Texture2D = preload("csg_terrain.svg")
-
-
-func _enter_tree() -> void:
-	add_custom_type("CSGTerrain", "CSGMesh3D", preload("csg_terrain.gd"), icon)
-
-
-func _exit_tree() -> void:
-	remove_custom_type("CSGTerrain")
+# CSGTerrain registers itself through class_name and @icon in csg_terrain.gd.
+# Also adding it with add_custom_type would list it twice in the "Add Node" dialog.

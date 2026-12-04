@@ -5,7 +5,8 @@ class_name CSGTerrainPath
 extends Path3D
 
 ## Number of divisions affected around the path.
-@export var width: int = 4:
+## A float so rescaling it when the terrain size or divs change doesn't round it away.
+@export_range(0, 64, 0.01, "or_greater") var width: float = 4.0:
 	set(value):
 		if value < 0: value = 0
 		width = value
@@ -19,7 +20,7 @@ extends Path3D
 		curve_changed.emit()
 
 ## Number of pixels around the path that will be painted.
-@export var paint_width: int = 0:
+@export_range(0, 64, 0.01, "or_greater") var paint_width: float = 0.0:
 	set(value):
 		if value < 0: value = 0
 		paint_width = value
@@ -32,11 +33,12 @@ extends Path3D
 		paint_smoothness = value
 		curve_changed.emit()
 
-var old_transform: Transform3D = transform
+func _init() -> void:
+	# _init also runs when CSGTerrain attaches this script to an existing Path3D.
+	set_notify_local_transform(true)
 
 
-# Check if curve was moved
-func _process(delta: float) -> void:
-	if Engine.is_editor_hint() and old_transform != transform:
-		old_transform = transform
+# Check if the path was moved, rotated or scaled relative to the terrain.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED and Engine.is_editor_hint():
 		curve_changed.emit()
