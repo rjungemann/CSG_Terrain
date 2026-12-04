@@ -105,7 +105,11 @@ Place a CSGTunnel after a CSG Terrain in a CSGCombiner3D and set its Operation t
 
 **Ring Spacing:** Distance between rings of vertices along the path. Smaller values follow the path and noise closer.
 
-**Noise Strength:** How much the noise changes the radius, as a fraction of it. Zero is a smooth tube.
+**Floor Flatness:** Shape of the tube across. Zero is a circle, one is an arched doorway: a round top with vertical walls and a flat floor. Sides in multiples of 8 give sharp floor corners.
+
+**Wall Noise Strength:** How much the noise moves the walls and ceiling, as a fraction of the radius. Zero is smooth.
+
+**Floor Noise Strength:** How much the noise moves the floor, as a fraction of the radius. Zero keeps it smooth, for a walkable floor.
 
 **Noise:** A FastNoiseLite sampled at each vertex. Change its frequency for bigger or smaller bumps, or its seed for a different shape.
 

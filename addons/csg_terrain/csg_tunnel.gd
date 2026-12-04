@@ -23,10 +23,23 @@ extends CSGMesh3D
 		ring_spacing = maxf(value, 0.05)
 		_queue_rebuild()
 
-## How much the noise changes the radius, as a fraction of it. Zero is a smooth tube.
-@export_range(0, 1, 0.01) var noise_strength: float = 0.3:
+## Shape of the tube across. Zero is a circle, one is an arched doorway: a round top with
+## vertical walls and a flat floor. Sides in multiples of 8 give sharp floor corners.
+@export_range(0, 1, 0.01) var floor_flatness: float = 0.0:
 	set(value):
-		noise_strength = clampf(value, 0, 1)
+		floor_flatness = clampf(value, 0, 1)
+		_queue_rebuild()
+
+## How much the noise moves the walls and ceiling, as a fraction of the radius. Zero is smooth.
+@export_range(0, 1, 0.01) var wall_noise_strength: float = 0.3:
+	set(value):
+		wall_noise_strength = clampf(value, 0, 1)
+		_queue_rebuild()
+
+## How much the noise moves the floor, as a fraction of the radius. Zero keeps it smooth.
+@export_range(0, 1, 0.01) var floor_noise_strength: float = 0.3:
+	set(value):
+		floor_noise_strength = clampf(value, 0, 1)
 		_queue_rebuild()
 
 ## Noise sampled at each vertex, in this node's space. Change its frequency for bigger or smaller bumps.
@@ -102,9 +115,16 @@ func _exit_tree() -> void:
 
 
 # Refresh the warning when the operation or visibility changes. Returning false lets CSGShape3D set them.
-func _set(property: StringName, _value: Variant) -> bool:
+func _set(property: StringName, value: Variant) -> bool:
 	if property == &"operation" or property == &"visible":
 		update_configuration_warnings.call_deferred()
+
+	# Scenes saved before walls and floor had their own noise strength.
+	if property == &"noise_strength":
+		wall_noise_strength = value
+		floor_noise_strength = value
+		return true
+
 	return false
 
 
@@ -246,8 +266,9 @@ func build_arrays() -> Array:
 	return arrays
 
 
-## Rotation minimizing frames, so the tube doesn't twist. Each basis has the tangent as z,
-## and x and y across the tube.
+## Frames along the path. Each basis has the tangent as z, "up" across the tube as x, and
+## "right" as y. Up follows the world up so the floor stays at the bottom, and where the path
+## is close to vertical the previous frame is carried along instead.
 func _make_frames(points: PackedVector3Array, unique: int, closed: bool) -> Array[Basis]:
 	var tangents: PackedVector3Array = []
 	tangents.resize(points.size())
@@ -265,22 +286,17 @@ func _make_frames(points: PackedVector3Array, unique: int, closed: bool) -> Arra
 			tangent = tangents[i - 1] if i > 0 else Vector3.FORWARD
 		tangents[i] = tangent.normalized()
 
-	# Start with "up" across the tube, unless the path starts vertical.
-	var up: Vector3 = Vector3.UP
-	if absf(tangents[0].dot(up)) > 0.99:
-		up = Vector3.RIGHT
 	var normals: PackedVector3Array = []
 	normals.resize(points.size())
-	normals[0] = (up - tangents[0] * up.dot(tangents[0])).normalized()
-	for i in range(1, unique):
-		normals[i] = _transport(normals[i - 1], tangents[i - 1], tangents[i])
-
-	# On a closed path the last frame doesn't come back to the first. Spread the difference.
-	if closed:
-		var end_normal: Vector3 = _transport(normals[unique - 1], tangents[unique - 1], tangents[0])
-		var twist: float = end_normal.signed_angle_to(normals[0], tangents[0])
-		for i in range(unique):
-			normals[i] = normals[i].rotated(tangents[i], twist * i / unique)
+	for i in range(unique):
+		var up: Vector3 = Vector3.UP - tangents[i] * tangents[i].y
+		if up.length_squared() > 0.0004:
+			normals[i] = up.normalized()
+		elif i > 0:
+			normals[i] = _transport(normals[i - 1], tangents[i - 1], tangents[i])
+		else:
+			# A path starting straight up or down has no up across it, so pick a side.
+			normals[i] = (Vector3.RIGHT - tangents[i] * tangents[i].x).normalized()
 
 	var frames: Array[Basis] = []
 	frames.resize(points.size())
@@ -297,18 +313,31 @@ func _transport(normal: Vector3, from: Vector3, to: Vector3) -> Vector3:
 	return (normal - to * normal.dot(to)).normalized()
 
 
-## Vertices around one point of the path, pushed in or out by the noise.
+## Vertices around one point of the path, shaped by the floor flatness and pushed by the noise.
+## Angle zero is the top of the tube and half a turn is the bottom.
 func _make_ring(center: Vector3, frame: Basis) -> PackedVector3Array:
 	var ring: PackedVector3Array = []
 	ring.resize(sides)
 	for s in range(sides):
 		var angle: float = TAU * s / sides
-		var direction: Vector3 = frame.x * cos(angle) + frame.y * sin(angle)
-		var distance: float = radius
-		if is_instance_valid(noise) and noise_strength > 0:
-			var sample: float = noise.get_noise_3dv(center + direction * radius)
+		var up: float = cos(angle)
+		var across: float = sin(angle)
+		var direction: Vector3 = frame.x * up + frame.y * across
+
+		# The arched doorway keeps the top half of the circle, and the bottom half reaches out to
+		# the square around it, which makes vertical walls and a flat floor.
+		var doorway: float = 1.0
+		if up < 0:
+			doorway = 1.0 / maxf(absf(up), absf(across))
+		var distance: float = radius * lerpf(1.0, doorway, floor_flatness)
+
+		# Floor noise near the bottom, wall noise elsewhere, blended where they meet.
+		var floor_weight: float = smoothstep(0.5, 0.85, -up)
+		var strength: float = lerpf(wall_noise_strength, floor_noise_strength, floor_weight)
+		if is_instance_valid(noise) and strength > 0:
+			var sample: float = noise.get_noise_3dv(center + direction * distance)
 			# Keep some radius so the tube never folds through its center.
-			distance = maxf(radius * (1 + noise_strength * sample), radius * 0.05)
+			distance = maxf(distance * (1 + strength * sample), radius * 0.05)
 		ring[s] = center + direction * distance
 	return ring
 
