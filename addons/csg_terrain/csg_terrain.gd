@@ -90,6 +90,61 @@ func _ready() -> void:
 		terrain_need_update.emit()
 
 
+func _enter_tree() -> void:
+	# The warning depends on the order of the shapes in the parent.
+	var parent: Node = get_parent()
+	if Engine.is_editor_hint() and parent is CSGShape3D:
+		parent.child_order_changed.connect(update_configuration_warnings)
+
+
+func _exit_tree() -> void:
+	var parent: Node = get_parent()
+	if parent is CSGShape3D and parent.child_order_changed.is_connected(update_configuration_warnings):
+		parent.child_order_changed.disconnect(update_configuration_warnings)
+
+
+# Refresh the warning when the operation or visibility changes. Returning false lets CSGShape3D set them.
+func _set(property: StringName, _value: Variant) -> bool:
+	if property == &"operation" or property == &"visible":
+		update_configuration_warnings.call_deferred()
+	return false
+
+
+func _get_configuration_warnings() -> PackedStringArray:
+	var warnings: PackedStringArray = []
+	var warning: String = first_shape_warning(self)
+	if not warning.is_empty():
+		warnings.append(warning)
+	return warnings
+
+
+## Warning for a shape that is the first visible shape in its CSG parent but doesn't use Union.
+## Godot combines the first shape with an empty shape, so Subtraction or Intersection there
+## leaves the parent empty, and Godot only reports a generic "empty shape" warning.
+static func first_shape_warning(shape: CSGShape3D) -> String:
+	if shape.operation == CSGShape3D.OPERATION_UNION:
+		return ""
+
+	var parent: CSGShape3D = shape.get_parent() as CSGShape3D
+	if parent == null:
+		return ""
+
+	# Hidden shapes are skipped by CSG, so the first visible one is the base.
+	for child in parent.get_children():
+		if child is CSGShape3D and child.visible:
+			if child != shape:
+				return ""
+			break
+
+	var operation_name: String = "Subtraction"
+	if shape.operation == CSGShape3D.OPERATION_INTERSECTION:
+		operation_name = "Intersection"
+
+	return ("This is the first shape in \"%s\", but its Operation is %s. The first shape is combined " +
+		"with an empty shape, so \"%s\" ends up empty. Set Operation to Union here, and use " +
+		"Subtraction on the shapes that cut into it.") % [parent.name, operation_name, parent.name]
+
+
 ## When a Path3D enters, add the script CSGTerrainPath.
 func make_path_list() -> void:
 	path_list.clear()

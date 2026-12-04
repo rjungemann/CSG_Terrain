@@ -90,6 +90,30 @@ If you duplicate an Path3D with Control+D and move to a new CSG Terrain node, bo
 **Note:** To avoid conflicts, make sure that both terrains have the same Size and Divs.
 
 
+## Combining with other CSG shapes
+Put the CSG Terrain node and other CSG shapes in a CSGCombiner3D. The terrain should be the first shape, with Operation set to Union; shapes after it can use Subtraction to cut into it.
+
+Godot combines the first shape with an empty shape, so a first shape set to Subtraction or Intersection leaves the whole combiner empty. CSG Terrain and CSG Tunnel show a warning in that case.
+
+
+## The CSG Tunnel node
+Place a CSGTunnel after a CSG Terrain in a CSGCombiner3D and set its Operation to Subtraction to cut a tunnel or cave. It makes a tube that follows its first Path3D child, with its radius roughened by noise. A Path3D is created for it when it's added in the editor.
+
+**Radius:** Radius of the tube, before noise.
+
+**Sides:** Number of vertices around the tube.
+
+**Ring Spacing:** Distance between rings of vertices along the path. Smaller values follow the path and noise closer.
+
+**Noise Strength:** How much the noise changes the radius, as a fraction of it. Zero is a smooth tube.
+
+**Noise:** A FastNoiseLite sampled at each vertex. Change its frequency for bigger or smaller bumps, or its seed for a different shape.
+
+The faces cut by the tunnel use the tunnel's material. By default it's a copy of the terrain material, so tunnel floors get the ground texture and the walls and ceiling get the wall texture.
+
+**Note:** Keep the radius smaller than the tightest bend of the path, or the tube folds into itself.
+
+
 ## The Terrain material
 <p align="center" width="100%">
   <img width="456px" src="https://github.com/user-attachments/assets/b17a4cc5-c43e-4479-993f-4f32bda7d232"
