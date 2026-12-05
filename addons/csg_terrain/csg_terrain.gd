@@ -47,6 +47,7 @@ var terrain_mesh = CSGTerrainMesh.new()
 var textures = CSGTerrainTextures.new()
 var bake_export = CSGTerrainBake.new()
 var path_list: Array[CSGTerrainPath] = []
+var point_list: Array[CSGTerrainPoint] = []
 
 var is_updating: bool = false
 
@@ -145,11 +146,16 @@ static func first_shape_warning(shape: CSGShape3D) -> String:
 		"Subtraction on the shapes that cut into it.") % [parent.name, operation_name, parent.name]
 
 
-## When a Path3D enters, add the script CSGTerrainPath.
+## When a Path3D enters, add the script CSGTerrainPath. Also list the CSGTerrainPoint children.
 func make_path_list() -> void:
 	path_list.clear()
+	point_list.clear()
 	for child in get_children():
-		if child is Path3D:
+		if child is CSGTerrainPoint:
+			if not child.point_changed.is_connected(_update_terrain):
+				child.point_changed.connect(_update_terrain)
+			point_list.append(child)
+		elif child is Path3D:
 			child = child as Path3D
 			
 			if not is_instance_of(child, CSGTerrainPath):
@@ -174,6 +180,16 @@ func _child_exit(child) -> void:
 		
 		if child.curve_changed.is_connected(_update_terrain):
 			child.curve_changed.disconnect(_update_terrain)
+	elif child is CSGTerrainPoint:
+		if not Engine.get_singleton(&"EditorInterface").get_edited_scene_root() == get_tree().edited_scene_root:
+			return
+
+		var index: int = point_list.find(child)
+		if index >= 0:
+			point_list.remove_at(index)
+
+		if child.point_changed.is_connected(_update_terrain):
+			child.point_changed.disconnect(_update_terrain)
 
 
 func _child_order_changed() -> void:
@@ -189,6 +205,9 @@ func _size_changed(old_size: float) -> void:
 	for path in path_list:
 		path.width = path.width * old_size / size
 		path.paint_width = path.paint_width * old_size / size
+	for point in point_list:
+		point.width = point.width * old_size / size
+		point.paint_width = point.paint_width * old_size / size
 
 	terrain_need_update.emit()
 
@@ -196,6 +215,8 @@ func _size_changed(old_size: float) -> void:
 func _divs_changed(old_divs: int) -> void:
 	for path in path_list:
 		path.width = path.width * float(divs) / old_divs
+	for point in point_list:
+		point.width = point.width * float(divs) / old_divs
 
 	terrain_need_update.emit()
 
@@ -203,6 +224,8 @@ func _divs_changed(old_divs: int) -> void:
 func _resolution_changed(old_resolution: int) -> void:
 	for path in path_list:
 		path.paint_width = path.paint_width * float(path_mask_resolution) / old_resolution
+	for point in point_list:
+		point.paint_width = point.paint_width * float(path_mask_resolution) / old_resolution
 
 	terrain_need_update.emit()
 
@@ -222,9 +245,15 @@ func _update_terrain():
 	if not is_inside_tree():
 		return
 
+	# Paths and points are applied to the mesh one on top of the other, in tree order.
+	var shape_list: Array[Node3D] = []
+	for child in get_children():
+		if child is CSGTerrainPath or child is CSGTerrainPoint:
+			shape_list.append(child)
+
 	# CSG Terrain update methods.
-	terrain_mesh.update_mesh(mesh, path_list, divs, size)
-	textures.apply_textures(material, path_list, path_mask_resolution, size)
+	terrain_mesh.update_mesh(mesh, shape_list, divs, size)
+	textures.apply_textures(material, path_list, point_list, path_mask_resolution, size)
 
 
 ## Create an optimized MeshInstance3D without the bottom cube[br][br].

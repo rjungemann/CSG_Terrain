@@ -73,7 +73,7 @@ When creating a new Path3D as child of the CSG Terrain node, the path node will 
   <img width="500px" src="https://github.com/user-attachments/assets/c0f5d464-d8d3-495f-9a9c-fa88b59ecf83"
 </p>
 
-Similar to canvas items, paths that are children of the CSG Terrain node will be applied one on top of each other following the order in the scene tree.
+Similar to canvas items, paths and [points](#the-point-workflow) that are children of the CSG Terrain node will be applied one on top of each other following the order in the scene tree.
 
 The first child will be drown on bottom and the last will be drown on top.
 
@@ -88,6 +88,24 @@ You can change the order at will.
 If you duplicate an Path3D with Control+D and move to a new CSG Terrain node, both curves will be synchronized.
 
 **Note:** To avoid conflicts, make sure that both terrains have the same Size and Divs.
+
+
+## The Point workflow
+For a single hill or peak, add a CSGTerrainPoint as a child of the CSG Terrain node ("Add Node" -> "Search" -> type CSGTerrainPoint) and move it. The terrain rises to the point's height around it, like a path with a single point. Move it below the terrain for a pit instead.
+
+Points have the same parameters as paths:
+
+**Width:** The number of terrain vertices affected around the point. It's the radius of the hill.
+
+**Smoothness:** Amount of curvature around the point. Value 1.0 makes a rounded hill. Zero makes a flat top as wide as Width, with steep sides.
+
+**Ratio:** Stretches the shape along the point's X axis (red) or Z axis (blue). 0.5 is even. Above it the shape is as long as Width along X and narrower along Z, up to a ridge one vertex wide at 1.0. Below it, the other way round. Rotate the point around Y to turn the shape.
+
+**Roundness:** The shape seen from above. 1.0 is round (an ellipse), 0.0 is a rectangle, and in between a rounded rectangle.
+
+**Paint Width:** How many pixels around the point that will be painted with the path texture. The paint takes the same shape as the hill.
+
+**Paint Smoothness:** How much the path texture will blend with the terrain.
 
 
 ## Combining with other CSG shapes

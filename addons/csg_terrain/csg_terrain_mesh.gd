@@ -13,14 +13,21 @@ var indices: PackedInt32Array = []
 
 
 ## Main mesh manager. This is what external classes should call.
-func update_mesh(mesh: ArrayMesh, path_list: Array[CSGTerrainPath], divs: int, size: float) -> void:
+## Shapes are CSGTerrainPath and CSGTerrainPoint nodes, in tree order.
+func update_mesh(mesh: ArrayMesh, shape_list: Array[Node3D], divs: int, size: float) -> void:
 	# Recrieate all mesh arrays. Seems expensive but is the last of our problems.
 	_create_mesh_arrays(divs, size)
 	
-	# Make the mesh follow each path, in tree order. 90% of the time is spent here.
-	for path in path_list:
-		if path.width > 0 and is_instance_valid(path.curve):
-			_follow_curve(path, divs, size)
+	# Make the mesh follow each path and point, in tree order. 90% of the time is spent here.
+	for shape in shape_list:
+		if shape is CSGTerrainPath:
+			var path: CSGTerrainPath = shape
+			if path.width > 0 and is_instance_valid(path.curve):
+				_follow_curve(path, divs, size)
+		elif shape is CSGTerrainPoint:
+			var point: CSGTerrainPoint = shape
+			if point.width > 0:
+				_follow_point(point, divs, size)
 	
 	# Organize all the mesh at once. Again, seems expensive but is not an issue.
 	_commit_mesh(size, divs, mesh)
@@ -207,6 +214,52 @@ func _follow_curve(path: CSGTerrainPath, divs: int, size: float) -> void:
 	
 	# Update indices on affected vertices.
 	for grid_idx in curve_vertices:
+		_update_quad_indices(grid_idx, divs)
+
+
+## Bend the terrain height to meet the point, like a path with a single point.
+func _follow_point(point: CSGTerrainPoint, divs: int, size: float) -> void:
+	var width: float = point.width
+	var smoothness: float = point.smoothness
+	var step: float = size / divs
+	var center: Vector3 = Vector3(0.5 * size, 0, 0.5 * size)
+	var radius: float = width * step
+	
+	# Point in terrain space, and in the vertex_grid.
+	var peak: Vector3 = point.position
+	var grid_point: Vector3 = (peak + center) / step
+	
+	# Explore the rectangle around the point's shape. Cut out points outside the grid.
+	var reach: Vector2 = point.extent(radius) / step
+	var range_min_x: int = clampi(floori(grid_point.x - reach.x), 0, divs + 1)
+	var range_max_x: int = clampi(ceili(grid_point.x + reach.x) + 1, 0, divs + 1)
+	var range_min_z: int = clampi(floori(grid_point.z - reach.y), 0, divs + 1)
+	var range_max_z: int = clampi(ceili(grid_point.z + reach.y) + 1, 0, divs + 1)
+	
+	# Quads touching the moved vertices: each vertex is a corner of up to four.
+	var point_quads = {}
+	for i in range(range_min_x, range_max_x):
+		for j in range(range_min_z, range_max_z):
+			var vertex: Vector3 = vertex_grid[i][j]
+			
+			# Only the point's shape, given by its ratio, roundness and rotation.
+			var offset: Vector2 = Vector2(vertex.x - peak.x, vertex.z - peak.z)
+			var dist_relative: float = point.relative_distance(offset, radius)
+			if dist_relative > 1:
+				continue
+			
+			# Quadratic smooth, the same as paths.
+			var lerp_weight: float = dist_relative * dist_relative * smoothness
+			lerp_weight = clampf(lerp_weight, 0, 1)
+			vertex.y = lerpf(peak.y, vertex.y, lerp_weight)
+			
+			vertex_grid[i][j] = vertex
+			for quad in [Vector2i(i, j), Vector2i(i - 1, j), Vector2i(i, j - 1), Vector2i(i - 1, j - 1)]:
+				if quad.x >= 0 and quad.y >= 0:
+					point_quads[quad] = true
+	
+	# Update indices on affected quads.
+	for grid_idx in point_quads:
 		_update_quad_indices(grid_idx, divs)
 
 

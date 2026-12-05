@@ -5,17 +5,23 @@ var mask: Image = Image.new()
 
 
 # Main texture manager. This is what external classes should call.
-func apply_textures(material: Material, path_list: Array[CSGTerrainPath], mask_size: int, size: float) -> void:
+func apply_textures(material: Material, path_list: Array[CSGTerrainPath], point_list: Array[CSGTerrainPoint],
+		mask_size: int, size: float) -> void:
 	if material is not ShaderMaterial:
 		return
 
-	# Don't set a mask if paths have no paint. This also clears it after the last path is removed.
+	# Don't set a mask if paths and points have no paint. This also clears it after the last one is removed.
 	var painted_paths: Array[CSGTerrainPath] = []
 	for path in path_list:
 		if path.paint_width > 0 and is_instance_valid(path.curve):
 			painted_paths.append(path)
 
-	if painted_paths.is_empty():
+	var painted_points: Array[CSGTerrainPoint] = []
+	for point in point_list:
+		if point.paint_width > 0:
+			painted_points.append(point)
+
+	if painted_paths.is_empty() and painted_points.is_empty():
 		material.set_shader_parameter("path_mask", null)
 		return
 
@@ -25,6 +31,9 @@ func apply_textures(material: Material, path_list: Array[CSGTerrainPath], mask_s
 
 	for path in painted_paths:
 		_apply_path_mask(data, path, mask_size, size, material)
+
+	for point in painted_points:
+		_apply_point_mask(data, point, mask_size, size)
 	
 	mask.set_data(mask_size, mask_size, false, Image.FORMAT_R8, data)
 	material.set_shader_parameter("path_mask", ImageTexture.create_from_image(mask))
@@ -106,3 +115,36 @@ func _apply_path_mask(data: PackedByteArray, path: CSGTerrainPath, mask_size: in
 		
 		# Finally, the correct value of the pixel.
 		data[array_index] = value
+
+
+func _apply_point_mask(data: PackedByteArray, point: CSGTerrainPoint, mask_size: int, size: float) -> void:
+	var texture_width: float = point.paint_width
+	var reach: Vector2i = Vector2i(point.extent(texture_width).ceil())
+	var texture_smoothness: float = point.paint_smoothness
+	var center: Vector3 = Vector3(0.5 * size, 0, 0.5 * size)
+
+	# From local space to pixel space, on the xz plane.
+	var local_point: Vector3 = (point.position + center) * mask_size / size
+	var point2D: Vector2 = Vector2(local_point.x, local_point.z)
+	var pixel: Vector2i = Vector2i(point2D)
+
+	# Verify the correct range before the nested "for".
+	var range_min_x: int = clampi(-reach.x + pixel.x, 0, mask_size)
+	var range_max_x: int = clampi(reach.x + 1 + pixel.x, 0, mask_size)
+	var range_min_y: int = clampi(-reach.y + pixel.y, 0, mask_size)
+	var range_max_y: int = clampi(reach.y + 1 + pixel.y, 0, mask_size)
+
+	for i in range(range_min_x, range_max_x):
+		for j in range(range_min_y, range_max_y):
+			var array_index: int = i + j * mask_size
+			var value: int = data[array_index]
+
+			# Only the point's shape, the same as on the terrain.
+			var dist_relative: float = point.relative_distance(Vector2(i, j) - point2D, texture_width)
+			if dist_relative > 1:
+				continue
+
+			# Quadratic smooth, the same as paths.
+			var lerp_weight: float = dist_relative * dist_relative * texture_smoothness
+			lerp_weight = clampf(lerp_weight, 0, 1)
+			data[array_index] = int(lerp(255, value, lerp_weight))
